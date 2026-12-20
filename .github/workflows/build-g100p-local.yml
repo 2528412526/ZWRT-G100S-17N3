@@ -1,0 +1,114 @@
+name: build-g100p-local
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build-g100p-local.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain dependencies
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          sudo apt-get clean
+          df -h .
+          free -h
+          sudo apt-get update
+          sudo apt-get install -y \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler file flex gawk gettext \
+            git gnutls-dev gperf haveged help2man intltool kmod libelf-dev libglib2.0-dev \
+            libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev \
+            libreadline-dev libssl-dev libtool libyaml-dev libz-dev lld llvm mkisofs \
+            ninja-build openssl p7zip p7zip-full patch pkgconf python3 python3-nacl libjson-c-dev device-tree-compiler python3-pip python3-ply \
+            python3-docutils python3-pyelftools qemu-utils re2c rsync scons squashfs-tools \
+            subversion swig texinfo uglifyjs upx-ucl unzip wget xmlto xxd xz-utils zlib1g-dev zstd
+
+      - name: Install the Go bootstrap SDK
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.6'
+          cache: false
+
+      - name: Configure three-board signed build (local self-generated signing key)
+        run: |
+          set -euo pipefail
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+          python3 -B scripts/zwrt/prepare-ksmbd.py --root "$PWD"
+          tools/g100s-17n3/prepare-cpufreq.sh
+          tools/g100s-17n3/prepare-luci-wireless.sh
+          tools/g100s-17n3/prepare-luci-theme.sh
+          tools/g100s-17n3/prepare-ttyd.sh
+          go_root=$(go env GOROOT)
+          test -x "$go_root/bin/go"
+          printf 'CONFIG_GOLANG_EXTERNAL_BOOTSTRAP_ROOT="%s"\n' "$go_root" > "$RUNNER_TEMP/go.config"
+          tools/g100s-17n3/prepare-dual-profile.sh "$RUNNER_TEMP/g100.config" "$RUNNER_TEMP/go.config"
+          cp "$RUNNER_TEMP/g100.config" .config
+          make defconfig
+          for option in SIGNED_PACKAGES SIGNATURE_CHECK USE_APK TARGET_MULTI_PROFILE \
+                        TARGET_ROOTFS_INITRAMFS TARGET_ROOTFS_INITRAMFS_SEPARATE \
+                        TARGET_INITRAMFS_COMPRESSION_XZ PACKAGE_kmod-zte-zx279201 \
+                        PACKAGE_kmod-npu-tun PACKAGE_kmod-mt7996e PACKAGE_wpad-openssl PACKAGE_usteer \
+                        PACKAGE_zte-miniolt PACKAGE_luci-app-zte-roam \
+                        TARGET_DEVICE_zte_zx279133_DEVICE_zte_g100s-17n3 \
+                        TARGET_DEVICE_zte_zx279133_DEVICE_zte_g100p-17n3-256m \
+                        TARGET_DEVICE_zte_zx279133_DEVICE_zte_g100p-17n6; do
+            grep -Fxq "CONFIG_$option=y" .config || { echo "::error::Missing CONFIG_$option"; exit 1; }
+          done
+          make -j4 download
+
+      - name: Build firmware (self-generated APK signing key)
+        run: |
+          set -euo pipefail
+          jobs=$(nproc)
+          if (( jobs > 4 )); then jobs=4; fi
+          ram_jobs=$(awk '/^MemTotal:/ {print int($2 / 2200000)}' /proc/meminfo)
+          if (( jobs > ram_jobs )); then jobs=$ram_jobs; fi
+          if (( jobs < 1 )); then jobs=1; fi
+          make -j"$jobs" > "$RUNNER_TEMP/build.log" 2>&1 || {
+            tail -n 200 "$RUNNER_TEMP/build.log"
+            make -j1 V=s > "$RUNNER_TEMP/build-verbose.log" 2>&1 || { tail -n 300 "$RUNNER_TEMP/build-verbose.log"; exit 1; }
+          }
+          tail -n 20 "$RUNNER_TEMP/build.log" || true
+          cp "$RUNNER_TEMP/build.log" build.log 2>/dev/null || true
+
+      - name: Assemble G100P-17N3 512M deliverables
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/g100p-out"
+          mkdir -p "$OUT"
+          TARGET=bin/targets/zte/zx279133
+          cp "$TARGET/ferroos-zte-zx279133-zte_g100s-17n3-squashfs-sysupgrade.bin" "$OUT/G100SP-17N3-512M-sysupgrade.bin"
+          [ -f "$TARGET/ferroos-zte-zx279133-zte_g100s-17n3.manifest" ] && cp "$TARGET/ferroos-zte-zx279133-zte_g100s-17n3.manifest" "$OUT/G100SP-17N3-512M.manifest" || true
+          G100_VARIANT=464m tools/g100s-17n3/build-rescue-itb.sh "$OUT/G100SP-17N3-512M-transit.itb"
+          ccs=(staging_dir/toolchain-aarch64_*/bin/aarch64-openwrt-linux-musl-gcc)
+          cc=${ccs[0]}
+          "$cc" -O2 -static -s tools/g100s-17n3/mtd_erase_strict.c -o "$OUT/mtd_erase_strict"
+          "$cc" -O2 -static -s tools/g100s-17n3/mtd_write_strict.c -o "$OUT/mtd_write_strict"
+          install -m 0755 tools/g100s-17n3/g100s_mk_env.py tools/g100s-17n3/g100s-migrate-464m.sh tools/g100s-17n3/tftp_recv.py "$OUT/"
+          cp .config "$OUT/build.config"
+          (cd "$OUT" && sha256sum * > SHA256SUMS.txt)
+          ls -l "$OUT"
+          echo "ARTIFACT_DIR=$OUT" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: g100p-17n3-512m-local-build
+          path: ${{ env.ARTIFACT_DIR }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
