@@ -58,6 +58,15 @@ jobs:
           tools/g100s-17n3/prepare-dual-profile.sh "$RUNNER_TEMP/g100.config" "$RUNNER_TEMP/go.config"
           cp "$RUNNER_TEMP/g100.config" .config
           make defconfig
+
+          # v4.0.2 minimal defconfig seed leaves libiwinfo unselected with WIFI_SCRIPTS_UCODE=y
+          # while the iwinfo package still records an ABI dependency on libiwinfo20230701
+          # (upstream v4.0.2 manifest ships libiwinfo20230701 + libiwinfo-data).
+          if ! grep -Fxq 'CONFIG_PACKAGE_libiwinfo=y' .config; then
+            echo 'CONFIG_PACKAGE_libiwinfo=y' >> .config
+            make defconfig
+          fi
+          grep -E '^CONFIG_PACKAGE_(iwinfo|libiwinfo|libiwinfo-data)=|^CONFIG_WIFI_SCRIPTS_UCODE' .config || true
           for option in SIGNED_PACKAGES SIGNATURE_CHECK USE_APK TARGET_MULTI_PROFILE \
                         TARGET_ROOTFS_INITRAMFS TARGET_ROOTFS_INITRAMFS_SEPARATE \
                         TARGET_INITRAMFS_COMPRESSION_XZ PACKAGE_kmod-zte-zx279201 \
