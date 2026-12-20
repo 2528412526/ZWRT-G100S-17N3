@@ -40,6 +40,8 @@ jobs:
           go-version: '1.24.6'
           cache: false
 
+      - name: Add Rust aarch64 musl target
+        run: rustup target add aarch64-unknown-linux-musl
       - name: Configure three-board signed build (local self-generated signing key)
         run: |
           set -euo pipefail
