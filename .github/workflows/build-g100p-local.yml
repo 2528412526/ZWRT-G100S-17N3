@@ -69,7 +69,7 @@ jobs:
           grep -E '^CONFIG_PACKAGE_(iwinfo|libiwinfo|libiwinfo-data)=|^CONFIG_WIFI_SCRIPTS_UCODE' .config || true
 
           # Option 1: bake every kmod package (=m) into the firmware image; no online kmods feed needed
-          sed -i -E 's/^CONFIG_PACKAGE_(kmod-[A-Za-z0-9_.-]+)=m$/\1=y/' .config
+          sed -i -E 's/^CONFIG_PACKAGE_(kmod-[A-Za-z0-9_.-]+)=m$/CONFIG_PACKAGE_\1=y/' .config
           # Default userspace package feeds point at a domestic OpenWrt mirror (signature unchanged)
           sed -i 's|^CONFIG_VERSION_REPO=.*|CONFIG_VERSION_REPO="https://mirrors.ustc.edu.cn/openwrt/releases/25.12.6"|' .config
           grep -Fq 'CONFIG_VERSION_REPO="https://mirrors.ustc.edu.cn/openwrt/releases/25.12.6"' .config || echo 'CONFIG_VERSION_REPO="https://mirrors.ustc.edu.cn/openwrt/releases/25.12.6"' >> .config
@@ -77,6 +77,11 @@ jobs:
           sed -i 's|^elif \[ -d /etc/apk/repositories.d \] && \[ ! -e "\$feed" \]; then|elif false; then|' target/linux/zte/zx279133/base-files/etc/uci-defaults/95-g100s-17n3-defaults
           make defconfig
           echo "kmod =y in image: $(grep -c '^CONFIG_PACKAGE_kmod-.*=y$' .config)"
+          kmod_m=$(grep -c '^CONFIG_PACKAGE_kmod-.*=m$' .config || true)
+          kmod_y=$(grep -c '^CONFIG_PACKAGE_kmod-.*=y$' .config || true)
+          if [ "$kmod_m" -ne 0 ] || [ "$kmod_y" -lt 240 ]; then
+            echo "::error::kmod bake incomplete: =y=$kmod_y =m=$kmod_m"; exit 1
+          fi
           grep -Fq 'CONFIG_VERSION_REPO="https://mirrors.ustc.edu.cn/openwrt/releases/25.12.6"' .config || echo "::warning::mirror repo not applied"
           grep -q '^elif false; then' target/linux/zte/zx279133/base-files/etc/uci-defaults/95-g100s-17n3-defaults || echo "::warning::kmods feed disable sed not matched"
           for option in SIGNED_PACKAGES SIGNATURE_CHECK USE_APK TARGET_MULTI_PROFILE \
